@@ -78,6 +78,20 @@
     content:''; position:absolute; inset:10%; border-radius:8px;
     border:2px dashed rgba(120,100,60,.65); background:rgba(255,255,255,.25);
   }
+  /* 三次重复和棋警告：橙色虚线 + 感叹号 */
+  .cell.rep{
+    outline:3px dashed #d97706; outline-offset:-3px;
+    background-image:linear-gradient(rgba(245,158,11,.18),rgba(245,158,11,.18));
+    animation:repPulse .9s ease-in-out infinite alternate;
+  }
+  .cell.rep::before{
+    content:'!'; position:absolute; top:2px; right:3px; z-index:5;
+    width:16px; height:16px; line-height:16px; text-align:center; border-radius:50%;
+    background:#d97706; color:#fff; font-family:system-ui,sans-serif;
+    font-size:12px; font-weight:800; box-shadow:0 1px 3px rgba(0,0,0,.35);
+    pointer-events:none;
+  }
+  @keyframes repPulse{ from{ outline-color:rgba(217,119,6,.55); } to{ outline-color:rgba(217,119,6,1); } }
   #pieces{ position:absolute; inset:0; pointer-events:none; }
   .piece{
     position:absolute; width:var(--cell); height:var(--cell);
@@ -111,6 +125,8 @@
     box-shadow:inset 0 0 0 2px rgba(43,47,56,.12), 0 2px 4px rgba(0,0,0,.22); }
   .piece.revealed .card{ transform:rotateY(180deg); }
   .piece.sel .card{ box-shadow:0 0 0 3px #e2a63a, 0 3px 9px rgba(0,0,0,.3); border-radius:50%; }
+  .piece.rep .card{ outline:3px solid #d97706; outline-offset:-1px; border-radius:50%; }
+  .piece.sel.rep .card{ box-shadow:0 0 0 4px #d97706, 0 0 12px rgba(245,158,11,.75); }
   .piece.dying{ }
   .piece.dying .card{ transform:scale(.15) rotateY(180deg); opacity:0; transition:all .3s ease-in; }
   /* ===== 存棋区（棋盘两侧） ===== */
@@ -131,6 +147,8 @@
   }
   .trow.clickable{ cursor:pointer; }
   .trow.clickable:hover{ background:rgba(138,90,43,.14); }
+  .trow.rep{ background:rgba(245,158,11,.22); box-shadow:0 0 0 2px #d97706 inset; }
+  .trow.rep .mini{ box-shadow:0 0 0 2px #d97706; }
   .mini{
     width:clamp(16px,calc(var(--cell)*.46),32px); height:clamp(16px,calc(var(--cell)*.46),32px);
     border-radius:50%; display:inline-flex; align-items:center; justify-content:center;
@@ -151,6 +169,7 @@
     box-shadow:0 1px 3px rgba(0,0,0,.07); text-align:center;
   }
   #btnEndChain{ background:#b5541e; }
+  #btnEndChain.rep{ background:#c2410c; box-shadow:0 0 0 2px #f59e0b, 0 0 10px rgba(245,158,11,.7); }
   .hidden{ display:none !important; }
   /* ===== 遮罩 ===== */
   .overlay{
@@ -183,6 +202,14 @@
   .btns{ display:flex; gap:10px; }
   .btns button{ flex:1; }
   button.ghost2{ background:#a99878; }
+  #exportText{
+    width:100%; height:220px; resize:vertical; border:1px solid #d8c9a8; border-radius:8px;
+    background:#fffdf7; color:#3a3226; font-family:ui-monospace,Consolas,monospace;
+    font-size:12px; line-height:1.45; padding:8px; outline:none;
+  }
+  #exportText:focus{ border-color:#b58a4a; box-shadow:0 0 0 2px rgba(181,138,74,.2); }
+  .export-btns{ display:flex; gap:8px; margin-top:10px; }
+  .export-btns button{ flex:1; padding:8px 6px; font-size:13px; }
   /* ===== 响应式 ===== */
   @media (max-width:719px){
     main{ flex-wrap:wrap; padding:6px 10px 0; }
@@ -209,6 +236,7 @@
     <div class="badge" id="badge"><span class="dot none" id="badgeDot"></span><span id="badgeText">—</span></div>
     <div class="hbtns">
       <button id="btnUndo" disabled>悔棋</button>
+      <button id="btnExport" class="ghost">导出</button>
       <button id="btnRestart" class="ghost">重开</button>
     </div>
   </header>
@@ -271,6 +299,20 @@
       <div class="btns">
         <button id="btnAgain">同设置再来</button>
         <button id="btnChange" class="ghost2">更改设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出局面 -->
+  <div class="overlay hidden" id="ovExport">
+    <div class="panel">
+      <h1 style="font-size:20px; letter-spacing:2px;">导出当前局面</h1>
+      <div class="sub">复制以下内容发给 AI，即可复现当前局面</div>
+      <textarea id="exportText" readonly spellcheck="false"></textarea>
+      <div class="export-btns">
+        <button id="btnCopyExport">复制</button>
+        <button id="btnDownloadExport" class="ghost2">下载 JSON</button>
+        <button id="btnCloseExport" class="ghost2">关闭</button>
       </div>
     </div>
   </div>
@@ -474,8 +516,144 @@ function cloneState(s){
     storage:{R:s.storage.R.slice(), B:s.storage.B.slice()},
     removed:{R:s.removed.R.slice(), B:s.removed.B.slice()},
     seatColors:[...s.seatColors], captured:{...s.captured},
-    hashCount:{...s.hashCount}, history:[]
+    hashCount:s.hashCount, history:[]             // AI 搜索不读写 hashCount，共享引用避免深拷贝
   };
+}
+
+/* ==================== 局面导出/导入（复现问题、自对弈调试） ==================== */
+function exportState(state){
+  const pack=arr=>arr.map(p=>({color:p.color,type:p.type}));
+  return {
+    v:1, mode:state.mode, config:{...state.config},
+    turn:state.turn, seatColors:[...state.seatColors], humanSeat:state.humanSeat,
+    phase:state.phase, captured:{...state.captured}, mustPlace:!!state.mustPlace,
+    halfmoveClock:state.halfmoveClock, hashCount:{...state.hashCount},
+    result:state.result?{...state.result}:null,
+    board:state.board.map(p=>p?{color:p.color,type:p.type,revealed:!!p.revealed}:null),
+    storage:{R:pack(state.storage.R), B:pack(state.storage.B)},
+    removed:{R:pack(state.removed.R), B:pack(state.removed.B)}
+  };
+}
+function stateFromExport(d){
+  const s=newGame(d.mode, d.config||{cannonStep:false,guardKing:false,guardStorage:false,chain:false,storage:false});
+  let nid=0;
+  s.board=(d.board||[]).map(p=>p?{id:nid++,color:p.color,type:p.type,revealed:!!p.revealed}:null);
+  const mk=(arr,color)=>(arr||[]).map(p=>({id:nid++,color:p.color||color,type:p.type,revealed:true}));
+  s.storage={R:mk(d.storage&&d.storage.R,'R'), B:mk(d.storage&&d.storage.B,'B')};
+  s.removed={R:mk(d.removed&&d.removed.R,'R'), B:mk(d.removed&&d.removed.B,'B')};
+  s.turn=d.turn??0;
+  s.seatColors=d.seatColors?[d.seatColors[0]??null,d.seatColors[1]??null]:[null,null];
+  s.humanSeat=d.humanSeat??0;
+  s.phase=d.phase||'playing';
+  s.captured={R:(d.captured&&d.captured.R)||0, B:(d.captured&&d.captured.B)||0};
+  s.mustPlace=!!d.mustPlace;
+  s.halfmoveClock=d.halfmoveClock||0;
+  s.hashCount={...(d.hashCount||{})};
+  s.result=d.result?{...d.result}:null;
+  s.history=[];
+  return s;
+}
+
+/* ==================== 和棋判定辅助 ==================== */
+const DRAW_AVOID=50;       // 非劣势时和棋估值足够低，确保严格避免和棋
+const DRAW_DESPERATE=-4;   // 含暗棋的评估低于此值视为极度劣势，可接受和棋
+
+/* 模拟一手（含连吃）结束后的局面；firstOnly=true 只执行第一吃就停（用于 UI 警告） */
+function handFinalState(state, hand, firstOnly){
+  const s2=cloneState(state);
+  if(hand.kind==='capture' && state.config.chain && !firstOnly){
+    const steps=planChain(state, hand);
+    for(const st of steps) applyCapture(s2, st.from, st.to);
+  }else applyHand(s2, hand);
+  aiEndTurnLite(s2);
+  return s2;
+}
+function handCausesRepetition(state, hand, firstOnly){
+  const s2=handFinalState(state, hand, firstOnly);
+  const h=posHash(s2);
+  return (state.hashCount[h]||0)+1>=3;
+}
+function handCausesDraw(state, hand){
+  const s2=handFinalState(state, hand, false);
+  const h=posHash(s2);
+  return (state.hashCount[h]||0)+1>=3 || s2.halfmoveClock>=40;
+}
+function endNowCausesRepetition(state){
+  const s2=cloneState(state);
+  aiEndTurnLite(s2);
+  const h=posHash(s2);
+  return (state.hashCount[h]||0)+1>=3;
+}
+function hasRepetitionRisk(s){
+  for(const k in s.hashCount) if(s.hashCount[k]>=2) return true;
+  return false;
+}
+
+/* 含暗棋的子力差：暗子构成由 unseenBag 精确推断（颜色/类型已知，仅位置未知） */
+function hiddenMaterialDiff(s, color){
+  let own=0, opp=0;
+  for(const p of unseenBag(s)){
+    if(p.color===color) own+=WEIGHT[p.type]; else opp+=WEIGHT[p.type];
+  }
+  return own-opp;
+}
+function evalWithHidden(s, color){
+  return evalState(s, color) + hiddenMaterialDiff(s, color);
+}
+
+/* 位于 i 的棋子当前能否吃掉对方（含连吃吃己子跳板；不含吃己存棋） */
+function canCaptureEnemyFrom(s, i, color){
+  const a=genActions(s,i);
+  if(a.captures.some(c=>!c.store)) return true;
+  if(s.config.chain && s.config.storage && a.captures.some(c=>c.store)){
+    for(const c of a.captures){
+      if(!c.store) continue;
+      const steps=planChain(s,{kind:'capture',from:i,to:c.to,store:true});
+      const sim=cloneState(s);
+      for(const st of steps){
+        const victim=sim.board[st.to];
+        if(victim && victim.color!==color) return true;
+        applyCapture(sim, st.from, st.to);
+      }
+    }
+  }
+  return false;
+}
+/* 一方当前能否吃掉对方 */
+function sideCanCapture(s, color){
+  for(let i=0;i<CELLS;i++){
+    const p=s.board[i];
+    if(!p||!p.revealed||p.color!==color) continue;
+    if(canCaptureEnemyFrom(s,i,color)) return true;
+  }
+  return false;
+}
+/* 存棋区棋子放回后能否立即吃到对方 */
+function storageCanCapture(s, color){
+  if(!s.config.storage || !s.storage[color].length) return false;
+  const types=[...new Set(s.storage[color].map(p=>p.type))];
+  for(let i=0;i<CELLS;i++) if(!s.board[i]){
+    for(const t of types){
+      const sim=cloneState(s);
+      applyPlace(sim, color, t, i);
+      if(canCaptureEnemyFrom(sim,i,color)) return true;
+    }
+  }
+  return false;
+}
+/* 死局：无暗棋，且双方剩余棋子（含存棋区可放回的）都无法吃掉对方 */
+function isDeadPosition(s){
+  for(const p of s.board) if(p && !p.revealed) return false;
+  if(sideCanCapture(s,'R') || sideCanCapture(s,'B')) return false;
+  if(storageCanCapture(s,'R') || storageCanCapture(s,'B')) return false;
+  return true;
+}
+/* 对 seat 而言是否可接受和棋：死局，或含暗棋评估仍极度劣势 */
+function drawAcceptable(s, seat){
+  if(isDeadPosition(s)) return true;
+  const color=s.seatColors[seat];
+  if(!color) return true;
+  return evalWithHidden(s, color) <= DRAW_DESPERATE;
 }
 
 /* ==================== AI 区 ==================== */
@@ -637,12 +815,16 @@ function sampleLayout(s){
 }
 
 /* negamax 工厂：暴露节点计数供主循环降层判断 */
-function makeNegamax(budget){
+function makeNegamax(budget, rootSeat){
   let nodes=0;
   function negamax(s, d, alpha, beta, curSeat){
     if(++nodes>budget) return evalState(s, s.seatColors[curSeat]);
     if(d<=0) return evalState(s, s.seatColors[curSeat]);
-    if(s.halfmoveClock>=40) return 0;                    // 和棋感知：40 手无进展即和
+    if(s.halfmoveClock>=40){                             // 和棋感知：非劣势方厌恶和棋
+      const rs=rootSeat==null?curSeat:rootSeat;
+      const dv=drawAcceptable(s, rs)?0:-DRAW_AVOID;
+      return curSeat===rs?dv:-dv;
+    }
     if(searchSideLost(s, curSeat)) return -(800+d);
     let hs=genAllHands(s, curSeat);
     if(!hs.length) return -(800+d);
@@ -876,17 +1058,19 @@ function oppBestGain(s, myColor){
   return g;
 }
 
-function aiEasy(state, seat, hands){
+function aiEasy(state, seat, hands, drawFlags, drawVal=0){
   const my=state.seatColors[seat];
   let best=null, bs=-1e9;
-  for(const h of hands){
+  for(let k=0;k<hands.length;k++){
+    const h=hands[k];
     let sc;
-    if(h.kind==='flip') sc=Math.random()*1.2;          // 翻子随机偏好
+    if(drawFlags && drawFlags[k]) sc=drawVal;          // 会导致和棋的手按和棋价值计
+    else if(h.kind==='flip') sc=Math.random()*1.2;     // 翻子随机偏好
     else{
       const s2=sampleLayout(state);
       applyHand(s2,h);
       if(h.kind==='capture') chainExtend(s2,h.to,40);
-      sc=evalState(s2,my)-oppBestGain(s2,my)*0.9;
+      sc=s2.halfmoveClock>=40 ? drawVal : evalState(s2,my)-oppBestGain(s2,my)*0.9;
     }
     sc+=(Math.random()-0.5)*1.3;                       // 噪声
     if(sc>bs){ bs=sc; best=h; }
@@ -894,27 +1078,31 @@ function aiEasy(state, seat, hands){
   return best;
 }
 
-function aiMedium(state, seat, hands){
+function aiMedium(state, seat, hands, drawFlags, drawVal=0){
   const my=state.seatColors[seat], S=8;
   const scores=new Array(hands.length).fill(0);
   const cnt=new Array(hands.length).fill(0);
+  for(let k=0;k<hands.length;k++)
+    if(drawFlags && drawFlags[k]){ scores[k]=drawVal; cnt[k]=1; }
   // 翻子走精确期望，不进采样循环
   let flipEV=null;
-  if(hands.some(h=>h.kind==='flip')){
-    const fneg=makeNegamax(80000);
+  if(hands.some((h,k)=>h.kind==='flip' && !(drawFlags&&drawFlags[k]))){
+    const fneg=makeNegamax(80000, state.turn);
     flipEV=new Map();
     for(let k=0;k<hands.length;k++)
-      if(hands[k].kind==='flip') flipEV.set(k, flipHandEV(state, hands[k].idx, 1, fneg));
+      if(hands[k].kind==='flip' && !(drawFlags&&drawFlags[k])) flipEV.set(k, flipHandEV(state, hands[k].idx, 1, fneg));
   }
   for(let n=0;n<S;n++){
     const base=sampleLayout(state);
     for(let k=0;k<hands.length;k++){
+      if(drawFlags && drawFlags[k]) continue;
       const h=hands[k];
       if(h.kind==='flip') continue;
       const s2=cloneState(base);
       applyHand(s2,h);
       if(h.kind==='capture') chainExtend(s2,h.to,40);
       aiEndTurnLite(s2);
+      if(s2.halfmoveClock>=40){ scores[k]+=drawVal; cnt[k]++; continue; }
       if(searchSideLost(s2, 1-seat)){ scores[k]+=800; cnt[k]++; continue; }
       const hs=genAllHands(s2, 1-seat);
       if(!hs.length){ scores[k]+=800; cnt[k]++; continue; }
@@ -928,7 +1116,8 @@ function aiMedium(state, seat, hands){
         applyHand(s3,oh);
         if(oh.kind==='capture') chainExtend(s3,oh.to,40);
         aiEndTurnLite(s3);
-        const v = searchSideLost(s3, seat) ? -800 : evalState(s3,my);
+        const v = s3.halfmoveClock>=40 ? drawVal
+                : (searchSideLost(s3, seat) ? -800 : evalState(s3,my));
         if(v<worst) worst=v;
       }
       scores[k]+=worst; cnt[k]++;
@@ -942,13 +1131,15 @@ function aiMedium(state, seat, hands){
   return hands[bi];
 }
 
-function aiHard(state, seat, hands, subDepth=3, samples=24, budget=250000, flipDepth=1, flipBudget=100000){
+function aiHard(state, seat, hands, subDepth=3, samples=24, budget=250000, flipDepth=1, flipBudget=100000, drawFlags, drawVal=0){
   const my=state.seatColors[seat], S=samples;
-  const neg=makeNegamax(budget);
+  const neg=makeNegamax(budget, seat);
   const scores=new Array(hands.length).fill(0);
   const cnt=new Array(hands.length).fill(0);
+  for(let k=0;k<hands.length;k++)
+    if(drawFlags && drawFlags[k]){ scores[k]=drawVal; cnt[k]=1; }
   const order=hands.map((h,k)=>k)
-    .filter(k=>hands[k].kind!=='flip')                 // 翻子走精确枚举，不占采样预算
+    .filter(k=>hands[k].kind!=='flip' && !(drawFlags&&drawFlags[k]))   // 翻子/和棋手不进主搜索
     .sort((a,b)=>handOrderScore(state,hands[b])-handOrderScore(state,hands[a]));
   for(let n=0;n<S;n++){
     const base=sampleLayout(state);
@@ -967,11 +1158,11 @@ function aiHard(state, seat, hands, subDepth=3, samples=24, budget=250000, flipD
   }
   // 翻子精确期望（独立预算，不挤占主搜索）
   let flipEV=null;
-  if(hands.some(h=>h.kind==='flip')){
-    const fneg=makeNegamax(flipBudget);
+  if(hands.some((h,k)=>h.kind==='flip' && !(drawFlags&&drawFlags[k]))){
+    const fneg=makeNegamax(flipBudget, state.turn);
     flipEV=new Map();
     for(let k=0;k<hands.length;k++)
-      if(hands[k].kind==='flip') flipEV.set(k, flipHandEV(state, hands[k].idx, flipDepth, fneg));
+      if(hands[k].kind==='flip' && !(drawFlags&&drawFlags[k])) flipEV.set(k, flipHandEV(state, hands[k].idx, flipDepth, fneg));
   }
   let bi=0, bv=-1e9;
   for(let k=0;k<hands.length;k++){
@@ -985,16 +1176,20 @@ function aiPickHand(state, seat){
   const hands=genAllHands(state, seat);
   if(!hands.length) return null;
   if(!state.seatColors[seat]) return hands[Math.floor(Math.random()*hands.length)];
-  if(state.mode==='easy') return aiEasy(state, seat, hands);
-  if(state.mode==='medium') return aiMedium(state, seat, hands);
-  if(state.mode==='master') return aiHard(state, seat, hands, 4, 12, 700000, 3, 500000);
+  // 和棋标记：只有存在重复风险或 40 手临界时才逐手模拟；否则全部非和棋
+  const needDraw=hasRepetitionRisk(state) || state.halfmoveClock>=39;
+  const drawFlags=needDraw ? hands.map(h=>handCausesDraw(state,h)) : hands.map(()=>false);
+  const drawVal=drawAcceptable(state, seat) ? 0 : -DRAW_AVOID;
+  if(state.mode==='easy') return aiEasy(state, seat, hands, drawFlags, drawVal);
+  if(state.mode==='medium') return aiMedium(state, seat, hands, drawFlags, drawVal);
+  if(state.mode==='master') return aiHard(state, seat, hands, 4, 12, 700000, 3, 500000, drawFlags, drawVal);
   if(state.mode==='grand'){
-    const h=aiHard(state, seat, hands, 4, 12, 800000, 3, 500000);
+    const h=aiHard(state, seat, hands, 4, 12, 800000, 3, 500000, drawFlags, drawVal);
     if(h && h.kind==='capture' && state.config.chain)
       h.chainSteps=planChain(state, h);                // 绑定连吃步骤，UI 按同一计划播放
     return h;
   }
-  return aiHard(state, seat, hands, 3, 16, 250000, 2, 150000);
+  return aiHard(state, seat, hands, 3, 16, 250000, 2, 150000, drawFlags, drawVal);
 }
 
 /* ==================== UI 区 ==================== */
@@ -1002,7 +1197,8 @@ const G={
   state:null, cell:56, uiMode:'idle',
   selFrom:null, chainIdx:null, placingType:null,
   snapped:false, aiThinking:false, token:0,
-  pieceEls:new Map(), pendingDying:new Set(), cellEls:[]
+  pieceEls:new Map(), pendingDying:new Set(), cellEls:[],
+  repCells:new Set(), repPieces:new Set(), repTray:new Set(), repEnd:false
 };
 const $=id=>document.getElementById(id);
 const posT=i=>`translate(${(i%COLS)*G.cell}px, ${Math.floor(i/COLS)*G.cell}px)`;
@@ -1099,16 +1295,20 @@ function hintText(){
   if(!s) return '';
   if(s.phase!=='playing') return '对局结束';
   if(G.aiThinking) return 'AI 思考中…';
-  if(s.mustPlace && s.board.some(p=>!p)) return G.uiMode==='placing' ? '点击棋盘空格放置棋子' : '盘面无己方棋子，必须从存棋区放子！';
+  const repTip=(G.repCells&&G.repCells.size)?'；橙色!=会导致三次重复和棋':'';
+  if(s.mustPlace && s.board.some(p=>!p)) return (G.uiMode==='placing' ? '点击棋盘空格放置棋子' : '盘面无己方棋子，必须从存棋区放子！')+repTip;
   if(G.uiMode==='placing'){
     const ch=CHAR[s.seatColors[s.turn]][G.placingType];
-    return `点击空格放下「${ch}」${s.mustPlace?'':'（再点该类型可取消）'}`;
+    return `点击空格放下「${ch}」${s.mustPlace?'':'（再点该类型可取消）'}${repTip}`;
   }
-  if(G.uiMode==='chain') return '连吃中：点击下一目标继续吃（绿圈=吃入存棋区），或点「结束连吃」';
-  if(G.uiMode==='selected') return '点击目标：圆点=移动，红圈=吃子，绿圈=吃入己方存棋区';
-  if(!s.seatColors[s.turn]) return `${seatName(s.turn)}：点击任意暗子翻开来定色`;
+  if(G.uiMode==='chain'){
+    if(G.repEnd) return '连吃中：现在结束连吃将导致三次重复和棋！请继续吃或另选目标';
+    return '连吃中：点击下一目标继续吃（绿圈=吃入存棋区），或点「结束连吃」'+repTip;
+  }
+  if(G.uiMode==='selected') return '点击目标：圆点=移动，红圈=吃子，绿圈=吃入己方存棋区'+repTip;
+  if(!s.seatColors[s.turn]) return `${seatName(s.turn)}：点击任意暗子翻开来定色`+repTip;
   const canStore=s.config.storage && s.storage[s.seatColors[s.turn]].length>0;
-  return `${seatName(s.turn)} 的回合：翻子 / 走子 / 吃子${canStore?' / 放子':''}`;
+  return `${seatName(s.turn)} 的回合：翻子 / 走子 / 吃子${canStore?' / 放子':''}`+repTip;
 }
 function renderHud(){
   const s=G.state;
@@ -1121,24 +1321,98 @@ function renderHud(){
   $('btnUndo').disabled=!s||!s.history.length||G.aiThinking||G.uiMode!=='idle';
 }
 function renderHighlights(){
-  G.cellEls.forEach(e=>e.classList.remove('mv','cap','capSelf','pl'));
-  document.querySelectorAll('.piece.sel').forEach(e=>e.classList.remove('sel'));
+  G.cellEls.forEach(e=>e.classList.remove('mv','cap','capSelf','pl','rep'));
+  document.querySelectorAll('.piece.sel,.piece.rep').forEach(e=>e.classList.remove('sel','rep'));
+  document.querySelectorAll('.trow.rep').forEach(e=>e.classList.remove('rep'));
+  $('btnEndChain').classList.remove('rep');
+  G.repCells=new Set(); G.repPieces=new Set(); G.repTray=new Set(); G.repEnd=false;
   const s=G.state;
   if(!s||s.phase!=='playing') return;
   const cellEl=i=>G.cellEls[i];
   const selPieceEl=id=>G.pieceEls.get(id);
+  const markCell=i=>{ cellEl(i).classList.add('rep'); G.repCells.add(i); };
+  const markPiece=p=>{ if(!p) return; selPieceEl(p.id)?.classList.add('rep'); G.repPieces.add(p.id); };
+  const markTray=(type,color)=>{
+    G.repTray.add(color+type);
+    document.querySelectorAll(`.trow[data-type="${type}"][data-color="${color}"]`).forEach(e=>e.classList.add('rep'));
+  };
+  const canRep=humanTurnNow() && hasRepetitionRisk(s);
   if(G.uiMode==='selected'&&G.selFrom!=null){
     const p=s.board[G.selFrom];
     if(p) selPieceEl(p.id)?.classList.add('sel');
     const a=genActions(s, G.selFrom);
     a.moves.forEach(i=>cellEl(i).classList.add('mv'));
     a.captures.forEach(c=>cellEl(c.to).classList.add(c.store?'capSelf':'cap'));
+    if(canRep && p){
+      for(const to of a.moves)
+        if(handCausesRepetition(s,{kind:'move',from:G.selFrom,to},true)){ markCell(to); markPiece(p); }
+      for(const c of a.captures)
+        if(handCausesRepetition(s,{kind:'capture',from:G.selFrom,to:c.to,store:c.store},true)){
+          markCell(c.to); markPiece(p); markPiece(s.board[c.to]);
+        }
+    }
   }else if(G.uiMode==='chain'&&G.chainIdx!=null){
     const p=s.board[G.chainIdx];
     if(p) selPieceEl(p.id)?.classList.add('sel');
-    genActions(s, G.chainIdx).captures.forEach(c=>cellEl(c.to).classList.add(c.store?'capSelf':'cap'));
+    const a=genActions(s, G.chainIdx);
+    a.captures.forEach(c=>cellEl(c.to).classList.add(c.store?'capSelf':'cap'));
+    if(canRep && p){
+      for(const c of a.captures)
+        if(handCausesRepetition(s,{kind:'capture',from:G.chainIdx,to:c.to,store:c.store},true)){
+          markCell(c.to); markPiece(p); markPiece(s.board[c.to]);
+        }
+      if(endNowCausesRepetition(s)){
+        markCell(G.chainIdx); markPiece(p); G.repEnd=true;
+        $('btnEndChain').classList.add('rep');
+      }
+    }
   }else if(G.uiMode==='placing'){
+    const color=s.seatColors[s.turn];
     for(let i=0;i<CELLS;i++) if(!s.board[i]) cellEl(i).classList.add('pl');
+    if(canRep && color && G.placingType){
+      let any=false;
+      for(let i=0;i<CELLS;i++) if(!s.board[i]){
+        if(handCausesRepetition(s,{kind:'place',color,type:G.placingType,to:i},true)){
+          markCell(i); any=true;
+        }
+      }
+      if(any) markTray(G.placingType,color);
+    }
+  }else if(G.uiMode==='idle' && canRep){
+    const color=s.seatColors[s.turn];
+    const mustPlaceNow=s.mustPlace && s.board.some(q=>!q);
+    if(!mustPlaceNow){
+      for(let i=0;i<CELLS;i++){
+        const p=s.board[i];
+        if(p&&!p.revealed && handCausesRepetition(s,{kind:'flip',idx:i},true)){
+          markCell(i); markPiece(p);
+        }
+      }
+      if(color){
+        for(let i=0;i<CELLS;i++){
+          const p=s.board[i];
+          if(!p||!p.revealed||p.color!==color) continue;
+          const a=genActions(s,i);
+          let bad=false;
+          for(const to of a.moves)
+            if(handCausesRepetition(s,{kind:'move',from:i,to},true)){ bad=true; markCell(to); }
+          for(const c of a.captures)
+            if(handCausesRepetition(s,{kind:'capture',from:i,to:c.to,store:c.store},true)){
+              bad=true; markCell(c.to); markPiece(s.board[c.to]);
+            }
+          if(bad) markPiece(p);
+        }
+      }
+    }
+    if(color && s.config.storage && s.storage[color].length){
+      const types=[...new Set(s.storage[color].map(p=>p.type))];
+      for(let i=0;i<CELLS;i++) if(!s.board[i]){
+        for(const t of types)
+          if(handCausesRepetition(s,{kind:'place',color,type:t,to:i},true)){
+            markCell(i); markTray(t,color);
+          }
+      }
+    }
   }
 }
 function renderAll(){ syncPieces(); renderTrays(); renderHighlights(); renderHud(); }
@@ -1186,7 +1460,7 @@ function doCapture(from, to){
     const a=genActions(s, to);
     if(a.captures.length){
       G.uiMode='chain'; G.chainIdx=to;
-      renderHighlights(); renderTrays(); renderHud();
+      renderTrays(); renderHighlights(); renderHud();
       return;
     }
   }
@@ -1377,7 +1651,43 @@ function startGame(cfg){
   G.pieceEls.forEach(el=>el.remove()); G.pieceEls.clear();
   $('ovSetup').classList.add('hidden');
   $('ovEnd').classList.add('hidden');
+  $('ovExport').classList.add('hidden');
   layout(); renderAll();
+}
+function openExport(){
+  if(!G.state) return;
+  const ta=$('exportText');
+  ta.value=JSON.stringify(exportState(G.state));
+  $('ovExport').classList.remove('hidden');
+  setTimeout(()=>{ ta.focus(); ta.select(); }, 0);
+}
+function copyExportText(){
+  const ta=$('exportText'), txt=ta.value;
+  const done=()=>{
+    const b=$('btnCopyExport'), old=b.textContent;
+    b.textContent='已复制';
+    setTimeout(()=>{ b.textContent=old; }, 1200);
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(done).catch(()=>{
+      ta.focus(); ta.select();
+      try{ document.execCommand('copy'); done(); }catch(e){}
+    });
+  }else{
+    ta.focus(); ta.select();
+    try{ document.execCommand('copy'); done(); }catch(e){}
+  }
+}
+function downloadExport(){
+  const ta=$('exportText');
+  const blob=new Blob([ta.value], {type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const d=new Date(), pad=n=>String(n).padStart(2,'0');
+  const name=`fanfanqi-position-${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
+  const a=document.createElement('a');
+  a.href=url; a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
 }
 function initUI(){
   buildBoard();
@@ -1399,9 +1709,15 @@ function initUI(){
     if(G.uiMode==='chain'&&humanTurnNow()) finishHand();
   });
   $('btnUndo').addEventListener('click', doUndo);
+  $('btnExport').addEventListener('click', openExport);
+  $('btnCopyExport').addEventListener('click', copyExportText);
+  $('btnDownloadExport').addEventListener('click', downloadExport);
+  $('btnCloseExport').addEventListener('click', ()=>$('ovExport').classList.add('hidden'));
+  $('ovExport').addEventListener('click', e=>{ if(e.target===$('ovExport')) $('ovExport').classList.add('hidden'); });
   $('btnRestart').addEventListener('click', ()=>{
     G.token++; G.aiThinking=false;
     $('ovEnd').classList.add('hidden');
+    $('ovExport').classList.add('hidden');
     $('ovSetup').classList.remove('hidden');
   });
   $('btnStart').addEventListener('click', ()=>startGame(readConfig()));
@@ -1412,6 +1728,7 @@ function initUI(){
   $('btnChange').addEventListener('click', ()=>{
     G.token++; G.aiThinking=false;
     $('ovEnd').classList.add('hidden');
+    $('ovExport').classList.add('hidden');
     $('ovSetup').classList.remove('hidden');
   });
   $('ckGuard').addEventListener('change', ()=>{
@@ -1636,6 +1953,91 @@ function selfTest(){
   ok(n20>=4 && h20 && h20.chainSteps && h20.chainSteps.length>=2 && h20.chainSteps[1].to===idx(2,5),
      `宗师 AI 连吃跳板：选车吃己兵→连吃敌炮 (5 次中 ${n20} 次)`);
 
+  // 21 重复局面检测：会导致第 3 次出现的手被识别
+  s=fresh(); s.turn=0;
+  s.board[idx(0,0)]=P('R','R',true,330);
+  s.board[idx(2,0)]=P('B','P',true,331);
+  const hRep21={kind:'move',from:idx(0,0),to:idx(0,1)};
+  const hOth21={kind:'move',from:idx(0,0),to:idx(0,2)};
+  const simRep21=handFinalState(s,hRep21,true);
+  s.hashCount[posHash(simRep21)]=2;
+  ok(handCausesRepetition(s,hRep21,true)&&!handCausesRepetition(s,hOth21,true), '重复检测：将第三次出现的手被识别');
+
+  // 22 AI 非劣势时避免 3 次重复和棋
+  s=newGame('hard',cfg(false,false,false,false,false));
+  s.board=Array(32).fill(null); s.removed={R:[],B:[]}; s.storage={R:[],B:[]};
+  s.seatColors=['R','B']; s.turn=1; s.halfmoveClock=0;
+  s.board[idx(1,0)]=P('B','R',true,340);
+  s.board[idx(3,0)]=P('B','K',true,341);
+  s.board[idx(3,7)]=P('R','K',true,342);
+  s.board[idx(1,5)]=P('R','P',true,343);   // 黑车可吃，保证不是死局
+  const hRep22={kind:'move',from:idx(1,0),to:idx(1,1)};
+  const simRep22=handFinalState(s,hRep22,true);
+  s.hashCount[posHash(simRep22)]=2;
+  const h22=aiPickHand(s,1);
+  ok(h22 && !handCausesRepetition(s,h22,true), `AI 避免重复和棋：未选导致第 3 次重复的手 (${h22?h22.kind+' '+h22.from+'->'+h22.to:'null'})`);
+
+  // 23 AI 极度劣势（含暗棋评估）时允许选择和棋
+  s=newGame('hard',cfg(false,false,false,false,false));
+  s.board=Array(32).fill(null); s.removed={R:[],B:[]}; s.storage={R:[],B:[]};
+  s.seatColors=['R','B']; s.turn=1; s.halfmoveClock=0;
+  s.board[idx(0,0)]=P('B','K',true,350);
+  s.board[idx(0,5)]=P('R','R',true,351);
+  s.board[idx(2,5)]=P('R','C',true,352);
+  s.board[idx(3,0)]=P('R','K',true,353);
+  let oid23=360;
+  for(const t of ['A','A','E','E','N','N','C','C','R','R','P','P','P','P','P']) s.removed.B.push(P('B',t,true,oid23++));
+  for(const t of ['A','A','E','E','N','N','C','R','P','P','P','P','P']) s.removed.R.push(P('R',t,true,oid23++));
+  const hDraw23={kind:'move',from:idx(0,0),to:idx(0,1)};
+  const simDraw23=handFinalState(s,hDraw23,true);
+  s.hashCount[posHash(simDraw23)]=2;
+  const h23=aiPickHand(s,1);
+  ok(h23 && h23.kind==='move'&&h23.from===idx(0,0)&&h23.to===idx(0,1) && drawAcceptable(s,1),
+     `AI 劣势接受和棋：选择导致重复和棋的手 (${h23?h23.kind+' '+h23.from+'->'+h23.to:'null'})`);
+
+  // 24 死局判定：无暗棋且双方都无法吃子
+  s=fresh(); s.board=Array(32).fill(null); s.seatColors=['R','B']; s.turn=0;
+  s.board[idx(0,0)]=P('R','K',true,370);
+  s.board[idx(3,7)]=P('B','K',true,371);
+  ok(isDeadPosition(s), '死局判定：双帅无暗棋无吃子');
+  s.board[idx(0,1)]=P('B','P',true,372);
+  ok(!isDeadPosition(s), '死局判定：相邻可吃不算死局');
+
+  // 25 含暗棋子力：暗子构成按未见子精确推断
+  s=newGame('pvp',cfg(false,false,false,false,false));
+  const rkIdx=s.board.findIndex(p=>p.color==='R'&&p.type==='R');
+  s.board[rkIdx]={...s.board[rkIdx],revealed:true};
+  ok(Math.abs(hiddenMaterialDiff(s,'R')+WEIGHT.R)<1e-9,
+     `含暗棋子力：红方暗子少一车 (diff=${hiddenMaterialDiff(s,'R').toFixed(2)})`);
+
+  // 26 AI 非劣势时避免 40 手无进展和棋
+  s=newGame('hard',cfg(false,false,false,false,false));
+  s.board=Array(32).fill(null); s.removed={R:[],B:[]}; s.storage={R:[],B:[]};
+  s.seatColors=['R','B']; s.turn=1; s.halfmoveClock=39;
+  s.board[idx(0,0)]=P('B','K',true,380);
+  s.board[idx(3,7)]=P('R','K',true,381);
+  s.board[idx(1,1)]=P('R','P',false,382);
+  s.board[idx(2,6)]=P('B','P',false,383);
+  let oid26=390;
+  for(const c of ['R','B']){
+    for(const [t,n] of [['A',2],['E',2],['N',2],['C',2],['R',2],['P',4]])
+      for(let i=0;i<n;i++) s.removed[c].push(P(c,t,true,oid26++));
+  }
+  const h26=aiPickHand(s,1);
+  ok(h26 && h26.kind==='flip', `AI 避免 40 手和棋：优先翻子而非无进展走子 (${h26?h26.kind:'null'})`);
+
+  // 27 局面导出/导入往返一致
+  s=fresh(); s.turn=1; s.halfmoveClock=7;
+  s.board[idx(1,1)]=P('R','R',true,1);
+  s.board[idx(2,2)]=P('B','C',false,2);
+  s.storage.R.push(P('R','P',true,3));
+  s.removed.B.push(P('B','N',true,4));
+  s.hashCount={abc:2};
+  const sImp=stateFromExport(JSON.parse(JSON.stringify(exportState(s))));
+  ok(posHash(sImp)===posHash(s) && sImp.turn===1 && sImp.halfmoveClock===7 &&
+     sImp.storage.R.length===1 && sImp.removed.B.length===1 && sImp.hashCount.abc===2,
+     '局面导出/导入往返一致');
+
   log(fails?`失败 ${fails} 项`:'全部通过 ✔');
   return fails===0;
 }
@@ -1644,7 +2046,8 @@ function selfTest(){
 window.FanFanQi={
   newGame, genActions, applyFlip, applyMove, applyCapture, applyPlace, endTurn,
   posHash, snapshot, restore, cloneState, genAllHands, applyHand,
-  sampleLayout, unseenBag, flipHandEV, aiPickHand, planChain, selfTest, _ui:G, _render:()=>renderAll()
+  sampleLayout, unseenBag, flipHandEV, aiPickHand, planChain, selfTest,
+  exportState, stateFromExport, _ui:G, _render:()=>renderAll()
 };
 if(typeof document!=='undefined'){
   initUI();
